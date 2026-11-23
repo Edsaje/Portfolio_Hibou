@@ -230,9 +230,35 @@ if ($action === 'save' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $savePath = $userDir . '/' . $key . $subExt;
     $metaPath = $userDir . '/' . $key . '.meta.json';
 
-    // Sécurité souveraine : Sauvegarde de secours automatique (.bak) avant écrasement
-    if (file_exists($savePath) && filesize($savePath) > 0) {
+    // Sécurité souveraine : Protection anti-régression (ne jamais écraser une sauvegarde conséquente par un stub/buffer tronqué)
+    $existingSize = (file_exists($savePath) && !is_dir($savePath)) ? filesize($savePath) : 0;
+    $newSize = strlen($data);
+    $forceOverwrite = !empty($_SERVER['HTTP_X_FORCE_OVERWRITE']) || !empty($_POST['force']);
+
+    if (!$forceOverwrite && $existingSize > 65536 && $newSize <= 32768) {
+        // Conserver la sauvegarde reçue dans un fichier rejeté sans écraser la sauvegarde principale
+        @file_put_contents($savePath . '.rejected_' . date('Ymd_His'), $data, LOCK_EX);
+        http_response_code(409);
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Protection anti-régression : la sauvegarde existante (' . round($existingSize / 1024) . ' Ko) est protégée contre l\'écrasement par un fichier plus petit (' . round($newSize / 1024) . ' Ko).'
+        ]);
+        exit;
+    }
+
+    // Sécurité souveraine : Sauvegarde de secours automatique (.bak) et historique tournant (10 derniers)
+    if ($existingSize > 0) {
         @copy($savePath, $savePath . '.bak');
+        $historyDir = $userDir . '/.history/' . $key;
+        if (!is_dir($historyDir)) @mkdir($historyDir, 0755, true);
+        @copy($savePath, $historyDir . '/' . date('Ymd_His') . $subExt);
+        $histFiles = glob($historyDir . '/*' . $subExt);
+        if ($histFiles && count($histFiles) > 10) {
+            usort($histFiles, function($a, $b) { return filemtime($b) - filemtime($a); });
+            foreach (array_slice($histFiles, 10) as $oldHist) {
+                @unlink($oldHist);
+            }
+        }
     }
 
     file_put_contents($savePath, $data, LOCK_EX);
